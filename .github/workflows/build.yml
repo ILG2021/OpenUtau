@@ -34,9 +34,9 @@ jobs:
       fail-fast: false
       matrix:
         arch:
-          - { name: win-x64, rid: win-x64, arch: x64, os: win, runs-on: windows-latest }
-          - { name: win-x86, rid: win-x86, arch: x86, os: win, runs-on: windows-latest }
-          - { name: win-arm64, rid: win-arm64, arch: arm64, os: win, runs-on: windows-latest }
+          - { name: win-x64, rid: win-x64, arch: x64, os: win, runs-on: windows-2022 }
+          - { name: win-x86, rid: win-x86, arch: x86, os: win, runs-on: windows-2022 }
+          - { name: win-arm64, rid: win-arm64, arch: arm64, os: win, runs-on: windows-2022 }
           - { name: osx-x64, rid: osx-x64, arch: x64, os: osx, runs-on: macos-15-intel }
           - { name: osx-arm64, rid: osx-arm64, arch: arm64, os: osx, runs-on: macos-15 }
           - { name: linux-x64, rid: linux-x64, arch: x64, os: linux, runs-on: ubuntu-latest, linuxarch: x86_64}
@@ -64,10 +64,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - uses: repolevedavaj/install-nsis@v1.0.3
-        with:
-          nsis-version: '3.11'
-        if: ${{ matrix.arch.os == 'win' }}
       - uses: justalemon/VersionPatcher@v0.7.1
         with:
           version: ${{ steps.version.outputs.value }}
@@ -112,17 +108,33 @@ jobs:
         if: ${{ matrix.arch.os == 'linux' }}
 
       # Create Installer
-      - name: Get VC Redist
-        run: |
-          curl https://aka.ms/vs/17/release/vc_redist.${{ matrix.arch.arch }}.exe -o vc_redist.${{ matrix.arch.arch }}.exe
+      - name: Stage Windows installer dependencies
         if: ${{ matrix.arch.os == 'win' }}
+        run: |
+          $redist = 'vc_redist.${{ matrix.arch.arch }}.exe'
+          curl.exe --fail --location --retry 3 "https://aka.ms/vs/17/release/$redist" --output $redist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $dependencyUrl = 'https://github.com/xunmengshe/OpenUtau/releases/download/0.0.0.0'
+          $packages = @{
+            nsf_hifigan = 'nsf_hifigan-2024.02.oudep'
+            some = 'some-0.0.1.oudep'
+          }
+          foreach ($dependency in $packages.GetEnumerator()) {
+            $archive = Join-Path $env:RUNNER_TEMP $dependency.Value
+            curl.exe --fail --location --retry 3 "$dependencyUrl/$($dependency.Value)" --output $archive
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            7z x -y "-obin\deps\$($dependency.Key)" $archive
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Create Installer
-        uses: joncloud/makensis-action@v4.1
-        with:
-          script-file: OpenUtau.nsi
-          arguments: "-DPRODUCT_VERSION=${{ steps.version.outputs.value }} -DARCH=${{ matrix.arch.arch }}"
         if: ${{ matrix.arch.os == 'win' }}
+        env:
+          PRODUCT_VERSION: ${{ steps.version.outputs.value }}
+          INSTALLER_ARCH: ${{ matrix.arch.arch }}
+        run: makensis.exe "/DPRODUCT_VERSION=$env:PRODUCT_VERSION" "/DARCH=$env:INSTALLER_ARCH" OpenUtau.nsi
 
       # Create Dmg
       - name: Create Dmg
@@ -170,6 +182,7 @@ jobs:
         with:
           name: OpenUtau-${{ matrix.arch.name }}.exe
           path: OpenUtau-${{ matrix.arch.name }}.exe
+          if-no-files-found: error
         if: ${{ !inputs.release && matrix.arch.os == 'win' }}
       
       - uses: actions/upload-artifact@v4
