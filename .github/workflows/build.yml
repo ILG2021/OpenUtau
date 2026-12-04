@@ -36,12 +36,9 @@ jobs:
         arch:
           - { name: win-x64, rid: win-x64, arch: x64, os: win, runs-on: windows-2022 }
           - { name: win-x86, rid: win-x86, arch: x86, os: win, runs-on: windows-2022 }
-          - { name: win-arm64, rid: win-arm64, arch: arm64, os: win, runs-on: windows-2022 }
           - { name: osx-x64, rid: osx-x64, arch: x64, os: osx, runs-on: macos-15-intel }
           # Cross-publish Apple Silicon on Intel to avoid the scarce ARM64 runner pool.
           - { name: osx-arm64, rid: osx-arm64, arch: arm64, os: osx, runs-on: macos-15-intel }
-          - { name: linux-x64, rid: linux-x64, arch: x64, os: linux, runs-on: ubuntu-latest, linuxarch: x86_64}
-          - { name: linux-arm64, rid: linux-arm64, arch: arm64, os: linux, runs-on: ubuntu-latest, linuxarch: aarch64}
 
     steps:
       # Setup
@@ -80,7 +77,7 @@ jobs:
 
       - name: Publish
         run: dotnet publish OpenUtau -c Release -r ${{ matrix.arch.rid }} --self-contained true -o bin/${{ matrix.arch.name }}/
-        if: ${{ matrix.arch.os != 'osx' }}
+        if: ${{ matrix.arch.os == 'win' }}
 
       # Create Zip
       - name: DirectML
@@ -92,21 +89,11 @@ jobs:
           copy /y Microsoft.AI.DirectML\bin\${{ matrix.arch.arch }}-${{ matrix.arch.os }}\DirectML.dll bin\${{ matrix.arch.name }}\
         if: ${{ matrix.arch.os == 'win' }}
 
-      - name: Set executable permission
-        run: chmod +x bin/${{ matrix.arch.name }}/OpenUtau
-        if: ${{ matrix.arch.os == 'linux' }}
-
       - name: Zip
         run: |
           cd bin/${{ matrix.arch.name }}
           7z a ../../OpenUtau-${{ matrix.arch.name }}.zip *
         if: ${{ matrix.arch.os == 'win' }}
-
-      - name: Tar.gz
-        run: |
-          cd bin/${{ matrix.arch.name }}
-          tar -czf ../../OpenUtau-${{ matrix.arch.name }}.tar.gz *
-        if: ${{ matrix.arch.os == 'linux' }}
 
       # Create Installer
       - name: Stage Windows installer dependencies
@@ -152,31 +139,7 @@ jobs:
           codesign -fvs - OpenUtau-${{ matrix.arch.name }}.dmg
         if: ${{ matrix.arch.os == 'osx' }}
 
-      # Create Appimage
-      - name: Install LinuxDeploy
-        uses: AnimMouse/setup-appimage@v1
-        with:
-          name: linuxdeploy
-          url: https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-        if: ${{ matrix.arch.os == 'linux' }}
-
-      - name: Create appimage
-        run: |
-          cp OpenUtau/Assets/OpenUtau.desktop bin/${{ matrix.arch.name }}
-          cp OpenUtau/Assets/OpenUtau.png bin/${{ matrix.arch.name }}
-          cp OpenUtau/Assets/OpenUtau.png bin/${{ matrix.arch.name }}/.DirIcon
-          cp OpenUtau/Assets/AppRun bin/${{ matrix.arch.name }}
-          chmod 755 bin/${{ matrix.arch.name }}/AppRun
-          ARCH=${{ matrix.arch.linuxarch }} linuxdeploy --appdir bin/${{ matrix.arch.name }} --output appimage
-        if: ${{ matrix.arch.os == 'linux' }}
-
       # Upload Artifacts
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OpenUtau-${{ matrix.arch.name }}.tar.gz
-          path: OpenUtau-${{ matrix.arch.name }}.tar.gz
-        if: ${{ !inputs.release && matrix.arch.os == 'linux' }}
-
       - uses: actions/upload-artifact@v4
         with:
           name: OpenUtau-${{ matrix.arch.name }}.zip
@@ -189,12 +152,6 @@ jobs:
           path: OpenUtau-${{ matrix.arch.name }}.exe
           if-no-files-found: error
         if: ${{ !inputs.release && matrix.arch.os == 'win' }}
-      
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OpenUtau-${{ matrix.arch.name }}.AppImage
-          path: OpenUtau-${{ matrix.arch.linuxarch }}.AppImage
-        if: ${{ !inputs.release && matrix.arch.os == 'linux' }}
 
       - uses: actions/upload-artifact@v4
         with:
@@ -215,11 +172,6 @@ jobs:
         run: |
           python appcast.py -v=${{ inputs.version }} -o=macos -r=${{ matrix.arch.name }} -f=OpenUtau-${{ matrix.arch.name }}.dmg
         if: ${{ inputs.release && matrix.arch.os == 'osx' }}
-
-      - name: Appcast Linux
-        run: |
-          python appcast.py -v=${{ inputs.version }} -o=linux -r=${{ matrix.arch.name }} -f=OpenUtau-${{ matrix.arch.name }}.tar.gz
-        if: ${{ inputs.release && matrix.arch.os == 'linux' }}
 
       # Release
       - name: Release
