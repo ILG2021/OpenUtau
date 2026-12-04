@@ -23,8 +23,8 @@ on:
         default: true
         description: "Draft"
 
-env:
-  release-name: ${{ inputs.version }}${{ inputs.beta && ' Beta' || '' }}
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -51,7 +51,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
-            echo "value=$DISPATCH_VERSION" >> "$GITHUB_OUTPUT"
+            echo "value=${DISPATCH_VERSION#v}" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -144,51 +144,91 @@ jobs:
         with:
           name: OpenUtau-${{ matrix.arch.name }}.zip
           path: OpenUtau-${{ matrix.arch.name }}.zip
-        if: ${{ !inputs.release && matrix.arch.os == 'win' }}
+          if-no-files-found: error
+        if: ${{ matrix.arch.os == 'win' }}
 
       - uses: actions/upload-artifact@v4
         with:
           name: OpenUtau-${{ matrix.arch.name }}.exe
           path: OpenUtau-${{ matrix.arch.name }}.exe
           if-no-files-found: error
-        if: ${{ !inputs.release && matrix.arch.os == 'win' }}
+        if: ${{ matrix.arch.os == 'win' }}
 
       - uses: actions/upload-artifact@v4
         with:
           name: OpenUtau-${{ matrix.arch.name }}.dmg
           path: OpenUtau-${{ matrix.arch.name }}.dmg
           if-no-files-found: error
-        if: ${{ !inputs.release && matrix.arch.os == 'osx' }}
+        if: ${{ matrix.arch.os == 'osx' }}
 
-      # Appcast
-      - name: Appcast Windows
-        shell: cmd
-        run: |
-          python appcast.py -v=${{ inputs.version }} -o=windows -r=${{ matrix.arch.name }} -f=OpenUtau-${{ matrix.arch.name }}.zip
-          python appcast.py -v=${{ inputs.version }} -o=windows -r=${{ matrix.arch.name }}-installer -f=OpenUtau-${{ matrix.arch.name }}.exe
-        if: ${{ inputs.release && matrix.arch.os == 'win' }}
-
-      - name: Appcast MacOS
-        run: |
-          python appcast.py -v=${{ inputs.version }} -o=macos -r=${{ matrix.arch.name }} -f=OpenUtau-${{ matrix.arch.name }}.dmg
-        if: ${{ inputs.release && matrix.arch.os == 'osx' }}
-
-      # Release
-      - name: Release
-        uses: softprops/action-gh-release@v2
+  release:
+    needs: build
+    if: ${{ github.event_name == 'push' || inputs.release }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
+      PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.beta }}
+    steps:
+      - uses: actions/checkout@v4
         with:
-          tag_name: ${{ inputs.version }}
-          name: ${{ env.release-name }}
-          prerelease: ${{ inputs.beta }}
-          draft: ${{ inputs.draft }}
-          files: |
-            appcast.${{ matrix.arch.name }}*.xml
-            OpenUtau-${{ matrix.arch.name }}.*
-          body: |
-            See [Getting Started](https://github.com/stakira/OpenUtau/wiki/Getting-Started) for how to use.
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: OpenUtau-*
+          path: release-assets
+          merge-multiple: true
 
-            If you encountered issues, see [FAQ](https://github.com/stakira/OpenUtau/wiki/FAQ)
+      - name: Assemble and publish release
+        working-directory: release-assets
+        run: |
+          packages=(OpenUtau-win-{x64,x86}.{zip,exe} OpenUtau-osx-{x64,arm64}.dmg)
+          appcasts=()
+          for file in "${packages[@]}"; do
+            if [[ ! -s "$file" ]]; then
+              echo "Missing package: $file" >&2
+              exit 1
+            fi
+            rid=${file#OpenUtau-}
+            rid=${rid%.*}
+            case "$file" in
+              *.exe) os=windows; rid+=-installer ;;
+              *.zip) os=windows ;;
+              *.dmg) os=macos ;;
+            esac
+            python3 ../appcast.py --version "${RELEASE_TAG#v}" --os "$os" --rid "$rid" --file "$file" --repo "$GH_REPO" --tag "$RELEASE_TAG"
+            appcasts+=("appcast.$rid.xml")
+          done
+          assets=("${packages[@]}" "${appcasts[@]}")
 
-            ## macOS says "This app is damaged"
-            Open a terminal and run `xattr -rc /Applications/OpenUtau.app`. Try opening OpenUtau again.
-        if: ${{ inputs.release }}
+          if existing=$(gh release view "$RELEASE_TAG" --json isDraft,assets 2>/dev/null); then
+            if [[ "$(jq -r '.isDraft' <<< "$existing")" == false ]]; then
+              for file in "${assets[@]}"; do
+                jq -e --arg file "$file" 'any(.assets[]; .name == $file and .size > 0)' <<< "$existing" >/dev/null
+              done
+              gh release view "$RELEASE_TAG" --json url --jq .url
+              exit 0
+            fi
+          else
+            title=$RELEASE_TAG
+            flags=()
+            if [[ "$PRERELEASE" == true ]]; then
+              title+=' Beta'
+              flags+=(--prerelease)
+            fi
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              flags+=(--verify-tag)
+            fi
+            gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" --title "$title" "${flags[@]}" \
+              --notes "[Build results]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)"
+          fi
+
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          if [[ "$DRAFT" != true ]]; then
+            gh release edit "$RELEASE_TAG" --draft=false
+          fi
+          gh release view "$RELEASE_TAG" --json url --jq .url
