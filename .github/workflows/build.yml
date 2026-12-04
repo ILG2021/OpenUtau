@@ -38,7 +38,8 @@ jobs:
           - { name: win-x86, rid: win-x86, arch: x86, os: win, runs-on: windows-2022 }
           - { name: win-arm64, rid: win-arm64, arch: arm64, os: win, runs-on: windows-2022 }
           - { name: osx-x64, rid: osx-x64, arch: x64, os: osx, runs-on: macos-15-intel }
-          - { name: osx-arm64, rid: osx-arm64, arch: arm64, os: osx, runs-on: macos-15 }
+          # Cross-publish Apple Silicon on Intel to avoid the scarce ARM64 runner pool.
+          - { name: osx-arm64, rid: osx-arm64, arch: arm64, os: osx, runs-on: macos-15-intel }
           - { name: linux-x64, rid: linux-x64, arch: x64, os: linux, runs-on: ubuntu-latest, linuxarch: x86_64}
           - { name: linux-arm64, rid: linux-arm64, arch: arm64, os: linux, runs-on: ubuntu-latest, linuxarch: aarch64}
 
@@ -138,11 +139,15 @@ jobs:
 
       # Create Dmg
       - name: Create Dmg
+        env:
+          MACH_O_ARCH: ${{ matrix.arch.arch == 'x64' && 'x86_64' || 'arm64' }}
         run: |
           dotnet msbuild OpenUtau -t:BundleApp -p:Configuration=Release -p:RuntimeIdentifier=${{ matrix.arch.rid }} -p:UseAppHost=true -p:SelfContained=true -p:OutputPath=../bin/${{ matrix.arch.name }}/
+          app=bin/${{ matrix.arch.name }}/publish/OpenUtau.app
+          lipo -verify_arch "$MACH_O_ARCH" "$app/Contents/MacOS/OpenUtau"
           npm install -g create-dmg
-          cp OpenUtau/Assets/OpenUtau.icns bin/${{ matrix.arch.name }}/publish/OpenUtau.app/Contents/Resources/
-          create-dmg bin/${{ matrix.arch.name }}/publish/OpenUtau.app || true
+          cp OpenUtau/Assets/OpenUtau.icns "$app/Contents/Resources/"
+          create-dmg "$app" || true
           mv *.dmg OpenUtau-${{ matrix.arch.name }}.dmg
           codesign -fvs - OpenUtau-${{ matrix.arch.name }}.dmg
         if: ${{ matrix.arch.os == 'osx' }}
@@ -195,6 +200,7 @@ jobs:
         with:
           name: OpenUtau-${{ matrix.arch.name }}.dmg
           path: OpenUtau-${{ matrix.arch.name }}.dmg
+          if-no-files-found: error
         if: ${{ !inputs.release && matrix.arch.os == 'osx' }}
 
       # Appcast
