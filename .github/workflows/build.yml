@@ -144,7 +144,7 @@ jobs:
         run: |
           dotnet msbuild OpenUtau -t:BundleApp -p:Configuration=Release -p:RuntimeIdentifier=${{ matrix.arch.rid }} -p:UseAppHost=true -p:SelfContained=true -p:OutputPath=../bin/${{ matrix.arch.name }}/
           app=bin/${{ matrix.arch.name }}/publish/OpenUtau.app
-          lipo -verify_arch "$MACH_O_ARCH" "$app/Contents/MacOS/OpenUtau"
+          lipo "$app/Contents/MacOS/OpenUtau" -verify_arch "$MACH_O_ARCH"
           npm install -g create-dmg
           cp OpenUtau/Assets/OpenUtau.icns "$app/Contents/Resources/"
           create-dmg "$app" || true
